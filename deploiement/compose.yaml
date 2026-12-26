@@ -1,0 +1,18 @@
+# Prompteur : stack Dockge « prompteur ». L'image est construite par GitHub (ghcr.io).
+# Une session partagée entre la tablette du prompteur (en miroir) et l'écran du PC, pilotée au pédalier.
+# Mettre à jour : changer PROMPTEUR_IMAGE_VERSION dans le .env, puis « Update ».
+# Les valeurs ${...} viennent du panneau .env de la stack.
+services:
+  prompteur:
+    image: ghcr.io/${GITHUB_COMPTE}/prompteur:${PROMPTEUR_IMAGE_VERSION:-latest}
+    container_name: prompteur
+    restart: unless-stopped
+    ports:
+      - "8097:8000"
+    volumes:
+      # Textes et dernière position de lecture
+      - ${PROMPTEUR_DOSSIER_NAS:-/mnt/vol1/prompteur}:/data
+    environment:
+      TZ: Europe/Paris
+      PROMPTEUR_UTILISATEUR: ${PROMPTEUR_UTILISATEUR}
+      PROMPTEUR_MOT_DE_PASSE: ${PROMPTEUR_MOT_DE_PASSE}

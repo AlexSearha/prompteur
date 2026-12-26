@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prompteur</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="page-biblio">
+<header class="entete">
+  <h1>Prompteur</h1>
+  <span class="espace"></span>
+  <a class="bouton principal" href="/lecture">Ouvrir l’affichage</a>
+  <form method="post" action="/deconnexion"><button class="bouton discret" type="submit">Se déconnecter</button></form>
+</header>
+
+<main class="mise-en-page">
+  <section class="colonne">
+    <div class="titre-bloc"><h2>Textes</h2><button class="bouton" id="b-nouveau">Nouveau texte</button></div>
+    <input type="search" id="recherche" placeholder="Rechercher un texte" aria-label="Rechercher un texte">
+    <ul id="liste" class="liste-textes"></ul>
+  </section>
+
+  <section class="colonne large">
+    <div id="editeur" hidden>
+      <div class="titre-bloc">
+        <input type="text" id="titre" class="titre-texte" aria-label="Titre du texte" maxlength="120">
+        <span id="enregistre" class="aide" role="status"></span>
+      </div>
+      <textarea id="texte" spellcheck="true" aria-label="Texte à lire"></textarea>
+      <p class="aide"><strong># Titre</strong> en début de ligne pour une section · <strong>*mots*</strong> pour insister · <strong>[PAUSE]</strong> : la lecture s’arrête toute seule à cet endroit. <span id="stats"></span></p>
+      <div class="actions">
+        <button class="bouton principal" id="b-envoyer">Mettre ce texte sur les écrans</button>
+        <button class="bouton danger" id="b-supprimer">Supprimer</button>
+      </div>
+    </div>
+    <p id="aucun" class="aide grand">Choisis un texte à gauche, ou crée-en un.</p>
+  </section>
+
+  <section class="colonne">
+    <h2>Télécommande</h2>
+    <div class="telecommande">
+      <p class="en-cours"><span class="aide">Sur les écrans :</span> <strong id="t-titre">—</strong></p>
+      <div class="ligne-boutons">
+        <button class="bouton grand-bouton" id="t-rembobiner" aria-label="Rembobiner (maintenir)">⏪</button>
+        <button class="bouton principal grand-bouton" id="t-lecture">Lecture</button>
+        <button class="bouton grand-bouton" id="t-debut" aria-label="Revenir au début">⏮</button>
+      </div>
+      <div class="ligne-boutons">
+        <button class="bouton" id="t-moins" aria-label="Moins vite">−</button>
+        <span id="t-vitesse" class="vitesse-texte">—</span>
+        <button class="bouton" id="t-plus" aria-label="Plus vite">+</button>
+      </div>
+      <input type="range" id="t-curseur" min="0" max="1000" value="0" aria-label="Position dans le texte">
+      <p class="aide" id="t-temps"></p>
+    </div>
+    <h2>Écrans connectés</h2>
+    <ul id="ecrans" class="liste-ecrans"><li class="aide">Aucun écran ouvert.</li></ul>
+    <p class="aide">Ouvre <strong>/lecture</strong> sur la tablette et sur le PC. Chaque écran règle son miroir, sa taille et son pédalier dans ses propres réglages (roue dentée).</p>
+  </section>
+</main>
+
+<script src="/static/session.js"></script>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+let textes = [], courant = null, minuterie = 0;
+const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const duree = (longueur, v) => fmt(longueur / v);
+
+async function chargerListe() {
+  textes = await (await fetch('/api/textes')).json();
+  afficherListe();
+}
+function afficherListe() {
+  const q = $('recherche').value.trim().toLowerCase(), e = Session.etat(), v = e ? e.vitesse : 14;
+  const l = textes.filter((t) => !q || t.titre.toLowerCase().includes(q) || t.debut.toLowerCase().includes(q));
+  $('liste').innerHTML = l.length ? l.map((t) => `
+    <li><button class="${courant && courant.id === t.id ? 'choisi' : ''}" data-id="${t.id}">
+      <strong>${echapper(t.titre)}</strong>${e && e.texte === t.id ? '<span class="pastille">sur les écrans</span>' : ''}
+      <span class="aide">${t.mots} mots · environ ${duree(t.longueur, v)} · ${new Date(t.modifie * 1000).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' })}</span>
+    </button></li>`).join('') : '<li class="aide">Aucun texte.</li>';
+}
+$('recherche').addEventListener('input', afficherListe);
+$('liste').addEventListener('click', async (ev) => {
+  const b = ev.target.closest('[data-id]'); if (!b) return;
+  await ouvrir(b.dataset.id);
+});
+async function ouvrir(id) {
+  courant = await (await fetch(`/api/textes/${id}`)).json();
+  $('editeur').hidden = false; $('aucun').hidden = true;
+  $('titre').value = courant.titre; $('texte').value = courant.texte;
+  $('enregistre').textContent = ''; majStats(); afficherListe();
+}
+function majStats() {
+  const t = $('texte').value, mots = t.split(/\s+/).filter(Boolean).length, e = Session.etat();
+  $('stats').textContent = `· ${mots} mots, environ ${duree(t.length, e ? e.vitesse : 14)} à la vitesse actuelle.`;
+}
+function programmerSauvegarde() {
+  clearTimeout(minuterie); $('enregistre').textContent = 'Modifications…'; majStats();
+  minuterie = setTimeout(sauver, 600);
+}
+async function sauver() {
+  if (!courant) return;
+  const r = await fetch(`/api/textes/${courant.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ titre: $('titre').value, texte: $('texte').value }) });
+  if (r.ok) { courant = await r.json(); $('enregistre').textContent = 'Enregistré'; chargerListe(); }
+  else $('enregistre').textContent = 'Échec de l’enregistrement';
+}
+$('titre').addEventListener('input', programmerSauvegarde);
+$('texte').addEventListener('input', programmerSauvegarde);
+$('b-nouveau').addEventListener('click', async () => {
+  const t = await (await fetch('/api/textes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ titre: 'Nouveau texte', texte: '' }) })).json();
+  await chargerListe(); await ouvrir(t.id); $('titre').select();
+});
+$('b-envoyer').addEventListener('click', async () => { clearTimeout(minuterie); await sauver(); Session.envoyer({ a: 'texte', id: courant.id }); });
+$('b-supprimer').addEventListener('click', async () => {
+  if (!courant || !confirm(`Supprimer « ${courant.titre} » ? Ce n’est pas réversible.`)) return;
+  await fetch(`/api/textes/${courant.id}`, { method: 'DELETE' });
+  courant = null; $('editeur').hidden = true; $('aucun').hidden = false; chargerListe();
+});
+
+// télécommande
+$('t-lecture').addEventListener('click', () => Session.envoyer({ a: 'bascule' }));
+$('t-debut').addEventListener('click', () => Session.envoyer({ a: 'debut' }));
+$('t-plus').addEventListener('click', () => Session.changerVitesse(0.5));
+$('t-moins').addEventListener('click', () => Session.changerVitesse(-0.5));
+const tr = $('t-rembobiner');
+tr.addEventListener('pointerdown', (e) => { e.preventDefault(); tr.setPointerCapture(e.pointerId); Session.envoyer({ a: 'rembobiner', actif: true, facteur: 4 }); });
+['pointerup', 'pointercancel', 'lostpointercapture'].forEach((t) => tr.addEventListener(t, () => Session.envoyer({ a: 'rembobiner', actif: false })));
+let glisse = false;
+$('t-curseur').addEventListener('input', (ev) => { glisse = true; const e = Session.etat(); if (e) Session.envoyer({ a: 'aller', pos: ev.target.value / 1000 * e.longueur }); });
+$('t-curseur').addEventListener('change', () => { glisse = false; });
+function boucle() {
+  const e = Session.etat();
+  if (e && e.texte) {
+    const p = Session.position();
+    if (!glisse) $('t-curseur').value = Math.round(p / Math.max(1, e.longueur) * 1000);
+    $('t-temps').textContent = `${fmt(p / e.vitesse)} / ${fmt(e.longueur / e.vitesse)}`;
+  }
+  requestAnimationFrame(boucle);
+}
+Session.surEtat((e) => {
+  if (!e) return;
+  $('t-titre').textContent = e.texte ? e.titre : 'aucun texte';
+  $('t-lecture').textContent = e.lecture ? 'Pause' : 'Lecture';
+  $('t-vitesse').textContent = `${Math.round(e.vitesse * 10)} mots/min`;
+  afficherListe(); majStats();
+});
+Session.surEcrans((l) => {
+  $('ecrans').innerHTML = l.filter((x) => x.role === 'ecran').map((x) => `<li><strong>${echapper(x.nom || 'Écran')}</strong> <span class="aide">${x.miroir ? 'en miroir' : 'normal'}</span></li>`).join('') || '<li class="aide">Aucun écran ouvert.</li>';
+});
+Session.presenter({ nom: 'Bibliothèque', role: 'telecommande' });
+Session.demarrer();
+chargerListe();
+requestAnimationFrame(boucle);
+</script>
+</body>
+</html>

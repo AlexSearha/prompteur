@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Prompteur - lecture</title>
+<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="page-lecture">
+<div id="scene">
+  <div id="cadre">
+    <div id="contenu"></div>
+    <div id="voile-haut" aria-hidden="true"></div>
+    <div id="repere" aria-hidden="true"><span class="fleche"></span><span class="fleche droite"></span></div>
+  </div>
+  <p id="vide" hidden>Aucun texte sur les écrans. Choisis-en un dans la <a href="/">bibliothèque</a>.</p>
+  <p id="hors-ligne" hidden>Connexion perdue, reconnexion…</p>
+  <p id="info" hidden></p>
+</div>
+
+<div id="barre" class="barre">
+  <a class="bouton-barre" href="/" title="Bibliothèque" aria-label="Bibliothèque"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 12h16M4 19h10"/></svg></a>
+  <button class="bouton-barre" id="b-rembobiner" title="Rembobiner (maintenir)" aria-label="Rembobiner"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 6l-7 6 7 6zM20 6l-7 6 7 6z" fill="currentColor"/></svg></button>
+  <button class="bouton-barre principal" id="b-lecture" aria-label="Lecture"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="icone-lecture" d="M7 4l13 8-13 8z" fill="currentColor"/></svg></button>
+  <div class="vitesse">
+    <button class="bouton-barre petit" id="b-moins" aria-label="Moins vite">−</button>
+    <span id="vitesse" title="Vitesse">140 mots/min</span>
+    <button class="bouton-barre petit" id="b-plus" aria-label="Plus vite">+</button>
+  </div>
+  <input type="range" id="curseur" min="0" max="1000" value="0" aria-label="Position dans le texte">
+  <span id="temps" class="temps">0:00</span>
+  <button class="bouton-barre" id="b-plein" title="Plein écran" aria-label="Plein écran"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
+  <button class="bouton-barre" id="b-reglages" title="Réglages de cet écran" aria-label="Réglages de cet écran"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1"/></svg></button>
+</div>
+
+<aside id="reglages" class="tiroir" hidden aria-label="Réglages de cet écran">
+  <div class="tiroir-tete"><h2>Cet écran</h2><button class="bouton-barre" id="b-fermer" aria-label="Fermer">✕</button></div>
+  <label class="champ">Nom<input type="text" id="r-nom" maxlength="40"></label>
+  <div class="groupe">
+    <label class="case"><input type="checkbox" id="r-miroir"> Miroir horizontal <small>(tablette sous la vitre du prompteur)</small></label>
+    <label class="case"><input type="checkbox" id="r-miroirv"> Retourner verticalement</label>
+  </div>
+  <label class="champ">Taille du texte <output id="o-taille"></output><input type="range" id="r-taille" min="24" max="160" step="2"></label>
+  <label class="champ">Largeur de la colonne <output id="o-largeur"></output><input type="range" id="r-largeur" min="40" max="100" step="2"></label>
+  <label class="champ">Interligne <output id="o-interligne"></output><input type="range" id="r-interligne" min="1" max="2.2" step="0.05"></label>
+  <label class="champ">Hauteur du repère de lecture <output id="o-repere"></output><input type="range" id="r-repere" min="15" max="70" step="1"></label>
+  <label class="champ">Police<select id="r-police"><option value="sans">Sans serif (lisible)</option><option value="serif">Avec empattements</option><option value="mono">Chasse fixe</option></select></label>
+  <label class="case"><input type="checkbox" id="r-voile" checked> Assombrir le texte déjà lu</label>
+
+  <h2 class="sous-titre">Pédalier et clavier</h2>
+  <p class="aide">« Associer », puis appuie sur le bouton du pédalier. Pour Rembobiner, garde-le enfoncé 2 secondes : le prompteur détecte si ta pédale tient la touche ou envoie des appuis courts.</p>
+  <div id="actions"></div>
+  <p class="aide" id="message-pedale" role="status"></p>
+  <label class="champ">Rembobinage<select id="r-mode"><option value="maintenir">Tant que la pédale est enfoncée</option><option value="appui">Chaque appui recule de quelques secondes</option><option value="bascule">Un appui démarre, un autre arrête</option></select></label>
+  <label class="champ">Vitesse du rembobinage <output id="o-facteur"></output><input type="range" id="r-facteur" min="1.5" max="12" step="0.5"></label>
+  <label class="champ">Recul à chaque appui <output id="o-recul"></output><input type="range" id="r-recul" min="1" max="20" step="1"></label>
+  <button class="bouton" id="b-defaut">Remettre les réglages par défaut</button>
+</aside>
+
+<script src="/static/session.js"></script>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const AFFICHAGE_DEFAUT = { nom: /Android|iPad|Tablet/i.test(navigator.userAgent) ? 'Tablette' : 'PC', miroir: false, miroirv: false, taille: 64, largeur: 90, interligne: 1.35, repere: 35, police: 'sans', voile: true };
+const CLE_A = 'prompteur:affichage', CLE_P = 'prompteur:pedalier';
+let aff = lireReglages(CLE_A, AFFICHAGE_DEFAUT), ped = lireReglages(CLE_P, REGLAGES_DEFAUT);
+let texte = '', versionAffichee = -1, lignes = [], hauteurLigne = 0, rembobineLocal = false;
+
+// ---------------------------------------------------------------- mise en page
+function appliquerAffichage() {
+  const c = $('contenu');
+  c.style.fontSize = aff.taille + 'px';
+  c.style.lineHeight = aff.interligne;
+  c.style.width = aff.largeur + '%';
+  c.dataset.police = aff.police;
+  $('cadre').style.transform = `scale(${aff.miroir ? -1 : 1}, ${aff.miroirv ? -1 : 1})`;
+  $('repere').style.top = aff.repere + '%';
+  $('voile-haut').style.height = aff.repere + '%';
+  $('voile-haut').hidden = !aff.voile;
+  Session.presenter({ nom: aff.nom, role: 'ecran', miroir: aff.miroir });
+  requestAnimationFrame(mesurer);
+}
+
+/** Relève où tombe chaque ligne : la position dans le texte devient une hauteur, sans à-coups d'une ligne à l'autre. */
+function mesurer() {
+  const spans = $('contenu').querySelectorAll('span[data-c]');
+  lignes = [];
+  let haut = -1;
+  spans.forEach((s) => {
+    const t = s.offsetTop;
+    if (Math.abs(t - haut) > 2) { lignes.push({ c: +s.dataset.c, y: t }); haut = t; }
+  });
+  hauteurLigne = aff.taille * aff.interligne;
+  const e = Session.etat();
+  lignes.push({ c: e ? e.longueur + 1 : 1e9, y: (lignes.length ? lignes[lignes.length - 1].y : 0) + hauteurLigne });
+}
+function yDe(c) {
+  if (!lignes.length) return 0;
+  let a = 0, b = lignes.length - 1;
+  if (c <= lignes[0].c) return lignes[0].y;
+  while (b - a > 1) { const m = (a + b) >> 1; if (lignes[m].c <= c) a = m; else b = m; }
+  const l0 = lignes[a], l1 = lignes[b];
+  return l0.y + (c - l0.c) / Math.max(1, l1.c - l0.c) * (l1.y - l0.y);
+}
+function cDe(y) {
+  if (!lignes.length) return 0;
+  let i = 0;
+  while (i < lignes.length - 2 && lignes[i + 1].y <= y) i++;
+  const l0 = lignes[i], l1 = lignes[i + 1];
+  return l0.c + (y - l0.y) / Math.max(1, l1.y - l0.y) * (l1.c - l0.c);
+}
+
+async function chargerTexte(e) {
+  if (!e.texte) { texte = ''; $('contenu').innerHTML = ''; $('vide').hidden = false; versionAffichee = e.version; return; }
+  $('vide').hidden = true;
+  const r = await fetch(`/api/textes/${e.texte}`);
+  if (!r.ok) return;
+  const t = await r.json();
+  texte = t.texte; versionAffichee = e.version;
+  $('contenu').innerHTML = htmlTexte(texte) + '<div class="fin">— fin —</div>';
+  document.title = `${t.titre} - Prompteur`;
+  requestAnimationFrame(mesurer);
+}
+
+// ---------------------------------------------------------------- boucle d'affichage
+const fmt = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+function image() {
+  const e = Session.etat();
+  if (e && e.texte) {
+    const pos = Session.position();
+    const scene = $('scene').getBoundingClientRect();
+    const decal = scene.height * aff.repere / 100 - yDe(pos) - hauteurLigne / 2;
+    $('contenu').style.transform = `translate3d(0, ${decal.toFixed(1)}px, 0)`;
+    if (!glisseCurseur) $('curseur').value = Math.round(pos / Math.max(1, e.longueur) * 1000);
+    $('temps').textContent = `${fmt(pos / e.vitesse)} / ${fmt(e.longueur / e.vitesse)}`;
+  }
+  requestAnimationFrame(image);
+}
+
+// ---------------------------------------------------------------- commandes
+const motsMinute = (v) => Math.round(v * 60 / 6);
+const changerVitesse = (d) => Session.changerVitesse(d);
+function rembobiner(actif) {
+  if (actif === rembobineLocal) return;
+  rembobineLocal = actif;
+  Session.envoyer({ a: 'rembobiner', actif, facteur: ped.facteurRembobinage });
+}
+function agir(action, enfonce) {
+  if (action === 'bascule') { if (enfonce) Session.envoyer({ a: 'bascule' }); }
+  else if (action === 'plusVite') { if (enfonce) changerVitesse(0.5); }
+  else if (action === 'moinsVite') { if (enfonce) changerVitesse(-0.5); }
+  else if (action === 'rembobiner') {
+    if (ped.modeRembobinage === 'maintenir') rembobiner(enfonce);
+    else if (enfonce && ped.modeRembobinage === 'appui') Session.envoyer({ a: 'reculer', secondes: ped.reculSecondes });
+    else if (enfonce) rembobiner(!rembobineLocal);
+  }
+  montrerBarre();
+}
+const associer = brancherPedalier(() => ped, agir);
+window.addEventListener('blur', () => rembobiner(false));
+
+$('b-lecture').addEventListener('click', () => Session.envoyer({ a: 'bascule' }));
+$('b-plus').addEventListener('click', () => changerVitesse(0.5));
+$('b-moins').addEventListener('click', () => changerVitesse(-0.5));
+const rb = $('b-rembobiner');
+rb.addEventListener('pointerdown', (e) => { e.preventDefault(); rb.setPointerCapture(e.pointerId); rembobiner(true); });
+['pointerup', 'pointercancel', 'lostpointercapture'].forEach((t) => rb.addEventListener(t, () => rembobiner(false)));
+let glisseCurseur = false;
+$('curseur').addEventListener('input', (e) => { glisseCurseur = true; const et = Session.etat(); if (et) Session.envoyer({ a: 'aller', pos: e.target.value / 1000 * et.longueur }); });
+$('curseur').addEventListener('change', () => { glisseCurseur = false; });
+// molette (PC) : déplacer le texte à la main quand il est à l'arrêt
+let molette = 0;
+$('scene').addEventListener('wheel', (e) => {
+  const et = Session.etat(); if (!et || !et.texte) return;
+  e.preventDefault();
+  const sens = aff.miroirv ? -1 : 1;
+  const cible = cDe(yDe(Session.position()) + e.deltaY * sens);
+  clearTimeout(molette);
+  molette = setTimeout(() => Session.envoyer({ a: 'aller', pos: Math.max(0, cible) }), 16);
+}, { passive: false });
+
+// barre : visible au toucher ou à la souris, se cache pendant la lecture
+let minuterie = 0;
+function montrerBarre() {
+  document.body.classList.remove('barre-cachee');
+  clearTimeout(minuterie);
+  minuterie = setTimeout(() => { const e = Session.etat(); if (e && e.lecture && $('reglages').hidden) document.body.classList.add('barre-cachee'); }, 2500);
+}
+$('scene').addEventListener('click', () => { if (document.body.classList.contains('barre-cachee')) montrerBarre(); else document.body.classList.add('barre-cachee'); });
+document.addEventListener('mousemove', montrerBarre);
+
+// plein écran et écran toujours allumé
+$('b-plein').addEventListener('click', () => { if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.(); });
+let verrouEcran = null;
+async function garderAllume() { try { if ('wakeLock' in navigator && document.visibilityState === 'visible') verrouEcran = await navigator.wakeLock.request('screen'); } catch { /* refusé : l'écran suit ses réglages */ } }
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') garderAllume(); else rembobiner(false); });
+garderAllume();
+
+// ---------------------------------------------------------------- état reçu
+Session.surEtat((e, m) => {
+  $('hors-ligne').hidden = Session.enLigne.ok;
+  if (!e) return;
+  if (e.version !== versionAffichee) chargerTexte(e);
+  $('vitesse').textContent = `${motsMinute(e.vitesse)} mots/min`;
+  $('icone-lecture').setAttribute('d', e.lecture ? 'M6 4h4v16H6zM14 4h4v16h-4z' : 'M7 4l13 8-13 8z');
+  $('b-lecture').setAttribute('aria-label', e.lecture ? 'Pause' : 'Lecture');
+  document.body.classList.toggle('en-lecture', !!e.lecture);
+  if (!e.lecture) montrerBarre();
+  if (m && m.info) { $('info').textContent = m.info; $('info').hidden = false; setTimeout(() => { $('info').hidden = true; }, 2500); }
+});
+
+// ---------------------------------------------------------------- réglages
+const CURSEURS = { taille: (v) => `${v} px`, largeur: (v) => `${v} %`, interligne: (v) => Number(v).toFixed(2), repere: (v) => `${v} % du haut` };
+function afficherReglages() {
+  $('r-nom').value = aff.nom; $('r-miroir').checked = aff.miroir; $('r-miroirv').checked = aff.miroirv; $('r-police').value = aff.police; $('r-voile').checked = aff.voile;
+  Object.entries(CURSEURS).forEach(([k, f]) => { $(`r-${k}`).value = aff[k]; $(`o-${k}`).textContent = f(aff[k]); });
+  $('r-mode').value = ped.modeRembobinage; $('r-facteur').value = ped.facteurRembobinage; $('o-facteur').textContent = `× ${ped.facteurRembobinage}`;
+  $('r-recul').value = ped.reculSecondes; $('o-recul').textContent = `${ped.reculSecondes} s`;
+  $('actions').innerHTML = Object.entries(ACTIONS).map(([a, nom]) => `
+    <div class="action"><span class="nom">${nom}</span><span class="touches">${(ped.touches[a] || []).map((t) => `<kbd>${t.replace(/^Key|^Digit/, '')}</kbd>`).join('') || '<em>aucune</em>'}</span>
+    <button class="bouton petit" data-associer="${a}">Associer</button></div>`).join('');
+}
+function sauverAff() { ecrireReglages(CLE_A, aff); appliquerAffichage(); afficherReglages(); }
+function sauverPed() { ecrireReglages(CLE_P, ped); afficherReglages(); }
+$('r-nom').addEventListener('change', (e) => { aff.nom = e.target.value.trim() || AFFICHAGE_DEFAUT.nom; sauverAff(); });
+$('r-miroir').addEventListener('change', (e) => { aff.miroir = e.target.checked; sauverAff(); });
+$('r-miroirv').addEventListener('change', (e) => { aff.miroirv = e.target.checked; sauverAff(); });
+$('r-voile').addEventListener('change', (e) => { aff.voile = e.target.checked; sauverAff(); });
+$('r-police').addEventListener('change', (e) => { aff.police = e.target.value; sauverAff(); });
+Object.keys(CURSEURS).forEach((k) => $(`r-${k}`).addEventListener('input', (e) => { aff[k] = Number(e.target.value); sauverAff(); }));
+$('r-mode').addEventListener('change', (e) => { ped.modeRembobinage = e.target.value; sauverPed(); });
+$('r-facteur').addEventListener('input', (e) => { ped.facteurRembobinage = Number(e.target.value); sauverPed(); });
+$('r-recul').addEventListener('input', (e) => { ped.reculSecondes = Number(e.target.value); sauverPed(); });
+$('b-defaut').addEventListener('click', () => { aff = { ...AFFICHAGE_DEFAUT }; ped = JSON.parse(JSON.stringify(REGLAGES_DEFAUT)); sauverAff(); sauverPed(); });
+$('b-reglages').addEventListener('click', () => { $('reglages').hidden = !$('reglages').hidden; afficherReglages(); montrerBarre(); });
+$('b-fermer').addEventListener('click', () => { $('reglages').hidden = true; });
+$('actions').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-associer]'); if (!b) return;
+  const action = b.dataset.associer;
+  $('message-pedale').textContent = action === 'rembobiner' ? 'Appuie sur le bouton de rembobinage et garde-le enfoncé 2 secondes…' : `Appuie sur le bouton pour « ${ACTIONS[action]} »…`;
+  b.disabled = true;
+  associer(action, (r) => {
+    if (!r) { $('message-pedale').textContent = 'Rien reçu. Vérifie que le pédalier est connecté à cet appareil.'; afficherReglages(); return; }
+    Object.keys(ped.touches).forEach((a) => { ped.touches[a] = (ped.touches[a] || []).filter((t) => t !== r.code); });
+    ped.touches[action] = [r.code, ...(ped.touches[action] || [])];
+    let msg = `« ${ACTIONS[action]} » : touche ${r.code} associée.`;
+    if (action === 'rembobiner') {
+      if (r.duree < 350 && r.repetitions === 0) { ped.modeRembobinage = 'appui'; msg += ` Ta pédale envoie des appuis courts : chaque appui recule de ${ped.reculSecondes} s (tu peux choisir « un appui démarre, un autre arrête »).`; }
+      else { ped.modeRembobinage = 'maintenir'; msg += ' Ta pédale tient la touche : le texte remonte tant qu’elle est enfoncée.'; }
+    }
+    sauverPed();
+    $('message-pedale').textContent = msg;
+  });
+});
+
+window.addEventListener('resize', () => requestAnimationFrame(mesurer));
+document.fonts?.ready.then(() => requestAnimationFrame(mesurer));
+appliquerAffichage();
+afficherReglages();
+Session.demarrer();
+requestAnimationFrame(image);
+montrerBarre();
+</script>
+</body>
+</html>
