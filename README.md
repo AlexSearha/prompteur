@@ -13,10 +13,10 @@ Serveur FastAPI (Python 3.12), pages sans étape de construction (`app/static`),
 Pour publier une nouvelle version, depuis le dossier du dépôt :
 
 ```
-git am "Prompteur 1.0.1.patch"
-git tag v1.0.1
+git am "Prompteur 1.1.0.patch"
+git tag v1.1.0
 git push
-git push origin v1.0.1
+git push origin v1.1.0
 ```
 
 (`git push --follow-tags` n'envoie pas une étiquette créée par `git tag v…` : il faut `git push origin v…`.)
@@ -93,7 +93,20 @@ La page d'accueil (`/`) sert de **bibliothèque** et de **télécommande** :
 Dans le texte :
 - `# Titre` en début de ligne : une section, affichée en petit ;
 - `*mots*` : mis en valeur en doré ;
+- `[chapitre: Nom]` (ou simplement `[chapitre]`) : un repère de chapitre, affiché en petit sur les écrans. Le bouton **Retour au chapitre** (barre de l’affichage, télécommande, touche `R` ou une pédale associée) ramène au dernier repère passé ; un second appui dans les 2 secondes remonte au chapitre d’avant. Par défaut la lecture se met en pause (réglable par écran) ;
 - `[PAUSE]` : la lecture **s'arrête toute seule** à cet endroit ; le pédalier relance.
+
+La vitesse se règle avec − et +, ou en tapant directement le nombre de mots par minute (de 20 à 600) puis Entrée, sur l'affichage comme sur la télécommande.
+
+## L'IA (facultatif)
+
+Au-dessus de chaque texte, le bloc **Contexte et proposition par l'IA** :
+- **Contexte du texte** : de quoi tu parles, pour qui, sur quel ton, la durée visée. Il est gardé avec le texte.
+- **Proposer tout le texte** : l'IA écrit le texte complet, déjà découpé en `[chapitre: …]`. Tu le relis, puis *Remplacer mon texte*, *Ajouter à la fin* ou *Ignorer*.
+- **Retravailler des chapitres** : coche un ou plusieurs chapitres ; l'IA ne réécrit que ceux-là, en tenant compte du reste. Chaque proposition s'applique ou s'ignore séparément.
+- Une **consigne** facultative précise la demande (« plus court », « accroche plus directe »…), et **Annuler la dernière modification de l'IA** revient en arrière, une modification à la fois.
+
+Il faut une clé Gemini dans le `.env` de la stack (`PROMPTEUR_GEMINI_CLE`, la même que pour Atelier convient ; elle reste dans Passbolt). Sans clé, le bloc reste visible mais le bouton est désactivé. Le titre, le contexte et le texte sont envoyés à Google (Gemini) au moment de la demande, et seulement à ce moment-là.
 
 Un texte modifié pendant qu'il est affiché se met à jour sur les écrans sans perdre la position.
 
@@ -106,4 +119,4 @@ Un texte modifié pendant qu'il est affiché se met à jour sur les écrans sans
 - `tests/fumee.sh` : lance l'image et passe `verifier.sh` (connexion, textes, pages) et `ws.py` (deux écrans synchronisés) ; lancé par GitHub avant chaque publication.
 - `.github/workflows/image.yml` : construction, tests et publication de l'image.
 
-Réglages lus dans l'environnement : `PROMPTEUR_UTILISATEUR`, `PROMPTEUR_MOT_DE_PASSE`, `PROMPTEUR_DONNEES` (`/data` par défaut).
+Réglages lus dans l'environnement : `PROMPTEUR_UTILISATEUR`, `PROMPTEUR_MOT_DE_PASSE`, `PROMPTEUR_DONNEES` (`/data` par défaut), `PROMPTEUR_GEMINI_CLE` et `PROMPTEUR_GEMINI_MODELE` (`gemini-flash-latest` par défaut).

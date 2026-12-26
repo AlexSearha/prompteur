@@ -16,3 +16,6 @@ services:
       TZ: Europe/Paris
       PROMPTEUR_UTILISATEUR: ${PROMPTEUR_UTILISATEUR}
       PROMPTEUR_MOT_DE_PASSE: ${PROMPTEUR_MOT_DE_PASSE}
+      # Facultatif : propositions de texte par l'IA (clé Gemini, la même que pour Atelier convient)
+      PROMPTEUR_GEMINI_CLE: ${PROMPTEUR_GEMINI_CLE:-}
+      PROMPTEUR_GEMINI_MODELE: ${PROMPTEUR_GEMINI_MODELE:-gemini-flash-latest}

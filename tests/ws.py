@@ -1,4 +1,5 @@
-"""Se connecte avec le formulaire, ouvre deux écrans sur /ws et vérifie qu'une commande de l'un arrive à l'autre."""
+"""Se connecte avec le formulaire, ouvre deux écrans sur /ws, vérifie qu'une commande de l'un arrive à l'autre,
+puis le retour au chapitre sur un texte à marqueurs."""
 import asyncio, json, sys, urllib.parse, urllib.request
 import websockets
 
@@ -50,6 +51,28 @@ async def main():
     await a.send(json.dumps({"a": "bonjour", "nom": "Tablette", "role": "lecture", "miroir": True}))
     ecrans = await recevoir(b, "ecrans")
     assert any(e.get("nom") == "Tablette" for e in ecrans.get("ecrans", [])), ecrans
+    # retour au chapitre : texte avec deux marqueurs
+    texte = "Intro du texte.\n[chapitre: Un]\nPremier chapitre assez long pour avancer.\n[chapitre]\nSecond chapitre, encore du texte ici."
+    req = urllib.request.Request(URL + "/api/textes", json.dumps({"titre": "Chapitres", "texte": texte}).encode(),
+                                 {"Content-Type": "application/json", "Cookie": c})
+    tid = json.loads(urllib.request.urlopen(req).read())["id"]
+    m1, m2 = texte.index("[chapitre: Un]"), texte.index("[chapitre]")
+    await a.send(json.dumps({"a": "texte", "id": tid}))
+    await recevoir(b, "etat")
+    await a.send(json.dumps({"a": "aller", "pos": m2 + 30}))
+    await recevoir(b, "etat")
+    await a.send(json.dumps({"a": "lecture"}))
+    await recevoir(b, "etat")
+    await a.send(json.dumps({"a": "chapitre", "pause": True}))
+    e = (await recevoir(b, "etat"))["etat"]
+    assert e["pos"] == m2 and e["lecture"] is False, e
+    await a.send(json.dumps({"a": "chapitre"}))            # second appui juste après : chapitre d'avant
+    e = (await recevoir(b, "etat"))["etat"]
+    assert e["pos"] == m1, e
+    await a.send(json.dumps({"a": "chapitre"}))            # avant le premier marqueur : début du texte
+    assert (await recevoir(b, "etat"))["etat"]["pos"] == 0
+    await a.send(json.dumps({"a": "vitesse", "v": 23.5}))  # vitesse tapée : 235 mots/min
+    assert (await recevoir(b, "etat"))["etat"]["vitesse"] == 23.5
     await a.close(); await b.close()
     print("Websocket : OK")
 

@@ -51,10 +51,17 @@ const Session = (() => {
     visee = Math.max(2, Math.min(60, Math.round((base + delta) * 10) / 10)); viseeT = performance.now();
     envoyer({ a: 'vitesse', v: visee });
   }
+  /** Vitesse tapée au clavier, en mots par minute (1 mot ≈ 6 caractères, espace compris). */
+  function fixerVitesse(motsMinute) {
+    const v = Math.max(2, Math.min(60, Math.round(motsMinute) / 10));
+    if (!Number.isFinite(v)) return;
+    visee = v; viseeT = performance.now();
+    envoyer({ a: 'vitesse', v });
+  }
 
   return {
     demarrer() { connecter(); },
-    changerVitesse,
+    changerVitesse, fixerVitesse,
     presenter(p) { presentation = { a: 'bonjour', ...p }; envoyer(presentation); },
     envoyer, position, enLigne,
     etat: () => etat,
@@ -70,11 +77,13 @@ function decouper(texte) {
   let debut = 0;
   for (const ligne of texte.split('\n')) {
     const p = { debut, mots: [], titre: /^\s*#/.test(ligne), vide: !ligne.trim() };
-    const re = /\S+/g; let m;
+    const re = /\[chapitre(?:\s*[:\-]\s*[^\]]*)?\]|\S+/gi; let m;
     while ((m = re.exec(ligne))) {
       const brut = m[0], c = debut + m.index;
       const pause = /^\[pause\]$/i.test(brut);
-      p.mots.push({ c, fin: c + brut.length, texte: p.titre && m.index === ligne.search(/#/) ? brut.replace(/^#+/, '') : brut, pause });
+      const chap = brut.match(/^\[chapitre(?:\s*[:\-]\s*([^\]]*))?\]$/i);
+      p.mots.push({ c, fin: c + brut.length, texte: p.titre && m.index === ligne.search(/#/) ? brut.replace(/^#+/, '') : brut, pause,
+        chapitre: chap ? (chap[1] || '').trim() || 'chapitre' : null });
     }
     paragraphes.push(p);
     debut += ligne.length + 1;
@@ -84,6 +93,14 @@ function decouper(texte) {
 
 function echapper(s) { return s.replace(/[&<>"]/g, (x) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[x])); }
 
+/** Chapitres du texte (même découpage que le serveur) : avant le premier marqueur, le « Début » s'il contient du texte. */
+function chapitresDe(texte) {
+  const re = /\[chapitre(?:\s*[:\-]\s*([^\]\n]*))?\]/gi, marques = [...texte.matchAll(re)], res = [];
+  if (!marques.length || texte.slice(0, marques[0].index).trim()) res.push({ nom: 'Début', debut: 0, corps: 0, fin: marques.length ? marques[0].index : texte.length });
+  marques.forEach((m, i) => res.push({ nom: (m[1] || '').trim() || `Chapitre ${i + 1}`, debut: m.index, corps: m.index + m[0].length, fin: i + 1 < marques.length ? marques[i + 1].index : texte.length }));
+  return res;
+}
+
 /** HTML du texte : un <span data-c> par mot ; *mots* mis en valeur, # titres de section, [PAUSE] en repère. */
 function htmlTexte(texte) {
   let fort = false;
@@ -91,6 +108,7 @@ function htmlTexte(texte) {
     if (p.vide) return '<p class="vide">&nbsp;</p>';
     const mots = p.mots.filter((m) => m.texte).map((m) => {
       if (m.pause) return `<span data-c="${m.c}" class="arret">pause</span>`;
+      if (m.chapitre) return `<span data-c="${m.c}" class="marque-chapitre">${echapper(m.chapitre)}</span>`;
       let t = m.texte;
       const ouvre = /^[«("'\u2018\u201c]*\*/.test(t), ferme = /[^*\s]\*+[.,;:!?…»)"'\u2019\u201d]*$/.test(t) || (ouvre && /\*.*\*/.test(t));
       t = t.replace(/\*/g, '');
@@ -109,12 +127,21 @@ const ACTIONS = {
   rembobiner: 'Rembobiner',
   plusVite: 'Plus vite',
   moinsVite: 'Moins vite',
+  chapitre: 'Retour au chapitre',
 };
-const TOUCHES_DEFAUT = { bascule: ['Space', 'PageDown', 'ArrowRight', 'Enter'], rembobiner: ['PageUp', 'ArrowLeft', 'Backspace'], plusVite: ['ArrowUp', 'NumpadAdd', 'Equal'], moinsVite: ['ArrowDown', 'NumpadSubtract', 'Minus'] };
-const REGLAGES_DEFAUT = { touches: TOUCHES_DEFAUT, modeRembobinage: 'maintenir', facteurRembobinage: 4, reculSecondes: 5 };
+const TOUCHES_DEFAUT = { bascule: ['Space', 'PageDown', 'ArrowRight', 'Enter'], rembobiner: ['PageUp', 'ArrowLeft', 'Backspace'], plusVite: ['ArrowUp', 'NumpadAdd', 'Equal'], moinsVite: ['ArrowDown', 'NumpadSubtract', 'Minus'], chapitre: ['KeyR', 'Home'] };
+const REGLAGES_DEFAUT = { touches: TOUCHES_DEFAUT, modeRembobinage: 'maintenir', facteurRembobinage: 4, reculSecondes: 5, pauseChapitre: true };
 
 function lireReglages(cle, defaut) {
-  try { return { ...defaut, ...JSON.parse(localStorage.getItem(cle) || '{}') }; } catch { return { ...defaut }; }
+  try {
+    const r = { ...defaut, ...JSON.parse(localStorage.getItem(cle) || '{}') };
+    if (defaut.touches) {   // une action ajoutée après coup garde ses touches par défaut
+      const prises = new Set(Object.values(r.touches || {}).flat());
+      r.touches = { ...r.touches };
+      Object.entries(defaut.touches).forEach(([a, t]) => { if (!r.touches[a]) r.touches[a] = t.filter((x) => !prises.has(x)); });
+    }
+    return r;
+  } catch { return { ...defaut }; }
 }
 function ecrireReglages(cle, r) { try { localStorage.setItem(cle, JSON.stringify(r)); } catch { /* stockage indisponible */ } }
 

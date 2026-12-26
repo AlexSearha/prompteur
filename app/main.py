@@ -13,7 +13,9 @@ import os
 import re
 import secrets
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -26,6 +28,10 @@ STATIQUE = Path(__file__).parent / "static"
 UTILISATEUR = os.environ.get("PROMPTEUR_UTILISATEUR", "")
 MOT_DE_PASSE = os.environ.get("PROMPTEUR_MOT_DE_PASSE", "")
 COOKIE, DUREE_SESSION = "prompteur_session", 30 * 86400
+# IA (facultatif) : propositions de texte par Gemini
+GEMINI_CLE = os.environ.get("PROMPTEUR_GEMINI_CLE", "")
+GEMINI_MODELE = os.environ.get("PROMPTEUR_GEMINI_MODELE", "") or "gemini-flash-latest"
+GEMINI_URL = os.environ.get("PROMPTEUR_GEMINI_URL", "") or "https://generativelanguage.googleapis.com/v1beta"
 
 app = FastAPI(title="Prompteur", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -154,10 +160,11 @@ def ecrire_texte(t: dict) -> None:
     tmp.replace(f)
 
 
-def _propre(v: dict) -> tuple[str, str]:
+def _propre(v: dict) -> tuple[str, str, str]:
     titre = str(v.get("titre") or "").strip()[:120] or "Sans titre"
     texte = str(v.get("texte") or "").replace("\r\n", "\n")[:200_000]
-    return titre, texte
+    contexte = str(v.get("contexte") or "").replace("\r\n", "\n")[:8000]
+    return titre, texte, contexte
 
 
 @app.get("/api/textes")
@@ -175,21 +182,26 @@ def liste_textes():
 
 @app.post("/api/textes")
 async def creer_texte(request: Request):
-    titre, texte = _propre(await request.json())
-    t = {"id": secrets.token_hex(6), "titre": titre, "texte": texte, "modifie": time.time()}
+    titre, texte, contexte = _propre(await request.json())
+    t = {"id": secrets.token_hex(6), "titre": titre, "texte": texte, "contexte": contexte, "modifie": time.time()}
     ecrire_texte(t)
     return t
 
 
 @app.get("/api/textes/{tid}")
 def un_texte(tid: str):
-    return lire_texte(tid)
+    t = lire_texte(tid)
+    t.setdefault("contexte", "")
+    return t
 
 
 @app.put("/api/textes/{tid}")
 async def modifier_texte(tid: str, request: Request):
     t = lire_texte(tid)
-    t["titre"], t["texte"] = _propre(await request.json())
+    v = await request.json()
+    t["titre"], t["texte"], contexte = _propre(v)
+    if "contexte" in v:
+        t["contexte"] = contexte
     t["modifie"] = time.time()
     ecrire_texte(t)
     if SESSION.etat["texte"] == tid:
@@ -205,8 +217,118 @@ async def supprimer_texte(tid: str):
     return {"ok": True}
 
 
+# ---------------------------------------------------------------- IA : propositions de texte
+CONSIGNES = """Tu écris des textes destinés à être lus à voix haute face caméra, sur un prompteur.
+Écris en français, sauf si le contexte demande une autre langue.
+Style parlé et naturel : phrases courtes, rythme qui se dit bien, une idée par phrase, vocabulaire simple et précis.
+Le texte doit sonner comme une vraie personne qui parle, pas comme un texte généré : pas de formules creuses
+(« plongeons dans », « dans un monde où », « il est important de noter », « en somme », « n'hésitez pas »),
+pas d'emojis, pas de listes à puces, pas de Markdown.
+Seules ces marques sont permises, et seulement quand elles servent :
+- une ligne « [chapitre: Nom] » pour ouvrir un chapitre ;
+- « # Titre » en début de ligne pour un intertitre ;
+- *mots* pour un mot sur lequel insister (avec parcimonie) ;
+- [PAUSE] là où l'orateur doit marquer un vrai temps d'arrêt.
+N'invente pas de faits précis (chiffres, dates, noms) que le contexte ne donne pas."""
+
+
+def _gemini(invite: str, schema: dict) -> dict:
+    corps = {
+        "systemInstruction": {"parts": [{"text": CONSIGNES}]},
+        "contents": [{"role": "user", "parts": [{"text": invite}]}],
+        "generationConfig": {"temperature": 0.8, "responseMimeType": "application/json", "responseSchema": schema},
+    }
+    req = urllib.request.Request(f"{GEMINI_URL}/models/{GEMINI_MODELE}:generateContent", json.dumps(corps).encode(),
+                                 {"Content-Type": "application/json", "x-goog-api-key": GEMINI_CLE})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            rep = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        try:
+            detail = json.loads(e.read()).get("error", {}).get("message", "")
+        except Exception:
+            detail = ""
+        raise HTTPException(502, f"Gemini a refusé la demande ({e.code}) {detail}".strip())
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise HTTPException(502, f"Gemini ne répond pas : {e}")
+    try:
+        texte = "".join(p.get("text", "") for p in rep["candidates"][0]["content"]["parts"])
+        return json.loads(texte)
+    except Exception:
+        raise HTTPException(502, "Réponse de Gemini illisible, réessaie.")
+
+
+@app.get("/api/ia")
+def etat_ia():
+    return {"disponible": bool(GEMINI_CLE), "modele": GEMINI_MODELE}
+
+
+@app.post("/api/ia/proposer")
+async def proposer(request: Request):
+    if not GEMINI_CLE:
+        raise HTTPException(422, "Ajoute PROMPTEUR_GEMINI_CLE dans le .env de la stack pour utiliser l'IA.")
+    v = await request.json()
+    titre, texte, contexte = _propre(v)
+    consigne = str(v.get("consigne") or "").strip()[:2000]
+    if not contexte.strip() and not consigne:
+        raise HTTPException(422, "Décris d'abord le contexte du texte.")
+    entete = f"Titre : {titre}\n\nContexte (ce que la personne veut dire, à qui, sur quel ton) :\n{contexte or '(non précisé)'}\n"
+    if consigne:
+        entete += f"\nConsigne pour cette demande :\n{consigne}\n"
+    if v.get("mode") == "chapitres":
+        liste = chapitres(texte)
+        voulus = sorted({int(i) for i in v.get("chapitres") or [] if str(i).lstrip("-").isdigit() and 0 <= int(i) < len(liste)})
+        if not voulus:
+            raise HTTPException(422, "Coche au moins un chapitre à retravailler.")
+        blocs = "\n\n".join(f"<<chapitre {i} : {liste[i]['nom']}>>\n{texte[liste[i]['corps']:liste[i]['fin']].strip()}" for i in voulus)
+        invite = (entete + f"\nTexte complet actuel, pour la cohérence :\n<<<\n{texte}\n>>>\n\n"
+                  f"Réécris seulement ces chapitres, en gardant leur rôle dans l'ensemble et la continuité avec ceux qui "
+                  f"les entourent :\n\n{blocs}\n\n"
+                  "Pour chacun, renvoie son numéro et son nouveau contenu, sans la ligne [chapitre: …] qui l'ouvre.")
+        schema = {"type": "OBJECT", "properties": {"chapitres": {"type": "ARRAY", "items": {
+            "type": "OBJECT", "properties": {"index": {"type": "INTEGER"}, "contenu": {"type": "STRING"}},
+            "required": ["index", "contenu"]}}}, "required": ["chapitres"]}
+        rep = await asyncio.to_thread(_gemini, invite, schema)
+        sortie = []
+        for c in rep.get("chapitres") or []:
+            try:
+                i = int(c["index"])
+            except Exception:
+                continue
+            if i in voulus and str(c.get("contenu", "")).strip():
+                sortie.append({"index": i, "nom": liste[i]["nom"], "avant": texte[liste[i]["corps"]:liste[i]["fin"]].strip(),
+                               "contenu": CHAPITRE.sub("", str(c["contenu"])).strip()})
+        if not sortie:
+            raise HTTPException(502, "Gemini n'a renvoyé aucun chapitre, réessaie.")
+        return {"mode": "chapitres", "chapitres": sortie}
+    invite = entete
+    if texte.strip():
+        invite += f"\nBrouillon actuel (à reprendre librement) :\n<<<\n{texte}\n>>>\n"
+    invite += ("\nÉcris le texte complet. Découpe-le en chapitres, chacun ouvert par une ligne « [chapitre: Nom] » "
+               "(un nom court), pour que la personne puisse revenir au début d'un chapitre pendant la lecture.")
+    schema = {"type": "OBJECT", "properties": {"texte": {"type": "STRING"}}, "required": ["texte"]}
+    rep = await asyncio.to_thread(_gemini, invite, schema)
+    nouveau = str(rep.get("texte") or "").replace("\r\n", "\n").strip()
+    if not nouveau:
+        raise HTTPException(502, "Gemini a renvoyé un texte vide, réessaie.")
+    return {"mode": "tout", "texte": nouveau}
+
+
 # ---------------------------------------------------------------- session partagée
 ARRET = re.compile(r"\[pause\]", re.I)
+# [chapitre] ou [chapitre: Nom] : repère où revenir avec le bouton « Retour au chapitre »
+CHAPITRE = re.compile(r"\[chapitre(?:\s*[:\-]\s*([^\]\n]*))?\]", re.I)
+
+
+def chapitres(texte: str) -> list[dict]:
+    """Découpe le texte aux marqueurs [chapitre] : avant le premier marqueur, le « Début » (s'il contient du texte)."""
+    res, marques = [], list(CHAPITRE.finditer(texte))
+    if not marques or texte[:marques[0].start()].strip():
+        res.append({"nom": "Début", "debut": 0, "corps": 0, "fin": marques[0].start() if marques else len(texte)})
+    for i, m in enumerate(marques):
+        fin = marques[i + 1].start() if i + 1 < len(marques) else len(texte)
+        res.append({"nom": (m.group(1) or "").strip() or f"Chapitre {i + 1}", "debut": m.start(), "corps": m.end(), "fin": fin})
+    return res
 
 
 def maintenant() -> float:
@@ -221,6 +343,7 @@ class Session:
         self.etat = {"texte": None, "titre": "", "version": 0, "longueur": 0, "pos": 0.0, "vitesse": 14.0,
                      "lecture": False, "rembobinage": 0.0, "t": maintenant()}
         self.arrets: list[int] = []
+        self.marques: list[int] = []
         self.minuteur: asyncio.Task | None = None
         self.verrou = asyncio.Lock()
         f = DONNEES / "session.json"
@@ -239,6 +362,7 @@ class Session:
         self.etat.update(texte=t["id"] if t else None, titre=t["titre"] if t else "", longueur=len(t["texte"]) if t else 0,
                          version=self.etat["version"] + 1)
         self.arrets = [m.start() for m in ARRET.finditer(t["texte"])] if t else []
+        self.marques = [m.start() for m in CHAPITRE.finditer(t["texte"])] if t else []
 
     def vitesse_effective(self) -> float:
         if self.etat["rembobinage"]:
@@ -341,6 +465,16 @@ class Session:
                 e["pos"] = max(0.0, e["pos"] - e["vitesse"] * max(0.0, min(60.0, float(c.get("secondes", 5)))))
             elif a == "debut":
                 e["pos"], e["lecture"] = 0.0, False
+            elif a == "chapitre":
+                # retour au début du chapitre en cours ; si on vient d'y passer (moins de 2 s), au chapitre d'avant
+                pos, seuil = e["pos"], max(8.0, e["vitesse"] * 2)
+                avant = [m for m in self.marques if m <= pos + 0.5]
+                cible = avant[-1] if avant else 0
+                if pos - cible < seuil:
+                    cible = avant[-2] if len(avant) >= 2 else 0
+                e["pos"], e["rembobinage"] = float(cible), 0.0
+                if c.get("pause", True):
+                    e["lecture"] = False
             elif a == "texte":
                 await self.choisir(c.get("id"))
                 return

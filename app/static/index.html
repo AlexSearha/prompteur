@@ -29,8 +29,25 @@
         <input type="text" id="titre" class="titre-texte" aria-label="Titre du texte" maxlength="120">
         <span id="enregistre" class="aide" role="status"></span>
       </div>
+      <details id="bloc-ia" class="bloc-ia">
+        <summary>Contexte et proposition par l’IA</summary>
+        <label class="champ">Contexte du texte <span class="aide">(de quoi tu parles, pour qui, sur quel ton, la durée visée… gardé avec le texte)</span>
+          <textarea id="contexte" rows="4" placeholder="Ex. : vidéo YouTube de 3 minutes pour présenter le prochain morceau de Seasons, ton posé et sincère, je m’adresse aux abonnés qui suivent le projet depuis le début."></textarea></label>
+        <div class="choix-mode" role="radiogroup" aria-label="Ce que l’IA doit faire">
+          <label class="case"><input type="radio" name="mode-ia" value="tout" checked> Proposer tout le texte</label>
+          <label class="case"><input type="radio" name="mode-ia" value="chapitres"> Retravailler des chapitres</label>
+        </div>
+        <div id="choix-chapitres" class="choix-chapitres" hidden></div>
+        <label class="champ">Consigne pour cette demande <span class="aide">(facultatif)</span><input type="text" id="consigne" maxlength="2000" placeholder="Ex. : plus court, accroche plus directe, moins de phrases au conditionnel"></label>
+        <div class="actions">
+          <button class="bouton principal" id="b-ia">Demander une proposition</button>
+          <button class="bouton discret" id="b-annuler-ia" hidden>Annuler la dernière modification de l’IA</button>
+        </div>
+        <p class="aide" id="etat-ia" role="status"></p>
+        <div id="proposition" class="proposition" hidden></div>
+      </details>
       <textarea id="texte" spellcheck="true" aria-label="Texte à lire"></textarea>
-      <p class="aide"><strong># Titre</strong> en début de ligne pour une section · <strong>*mots*</strong> pour insister · <strong>[PAUSE]</strong> : la lecture s’arrête toute seule à cet endroit. <span id="stats"></span></p>
+      <p class="aide"><strong># Titre</strong> en début de ligne pour une section · <strong>*mots*</strong> pour insister · <strong>[PAUSE]</strong> : la lecture s’arrête toute seule à cet endroit · <strong>[chapitre: Nom]</strong> : repère où revenir avec « Retour au chapitre ». <button class="lien" id="b-inserer-chapitre" type="button">Insérer un chapitre ici</button> <span id="stats"></span></p>
       <div class="actions">
         <button class="bouton principal" id="b-envoyer">Mettre ce texte sur les écrans</button>
         <button class="bouton danger" id="b-supprimer">Supprimer</button>
@@ -46,11 +63,12 @@
       <div class="ligne-boutons">
         <button class="bouton grand-bouton" id="t-rembobiner" aria-label="Rembobiner (maintenir)">⏪</button>
         <button class="bouton principal grand-bouton" id="t-lecture">Lecture</button>
-        <button class="bouton grand-bouton" id="t-debut" aria-label="Revenir au début">⏮</button>
+        <button class="bouton grand-bouton" id="t-chapitre" aria-label="Retour au chapitre" title="Retour au chapitre">⇤</button>
+        <button class="bouton grand-bouton" id="t-debut" aria-label="Revenir au début" title="Revenir au début">⏮</button>
       </div>
       <div class="ligne-boutons">
         <button class="bouton" id="t-moins" aria-label="Moins vite">−</button>
-        <span id="t-vitesse" class="vitesse-texte">—</span>
+        <label class="champ-vitesse vitesse-texte" title="Tape un nombre puis Entrée"><input type="number" id="t-vitesse" min="20" max="600" step="5" inputmode="numeric" aria-label="Vitesse en mots par minute"><span>mots/min</span></label>
         <button class="bouton" id="t-plus" aria-label="Plus vite">+</button>
       </div>
       <input type="range" id="t-curseur" min="0" max="1000" value="0" aria-label="Position dans le texte">
@@ -91,8 +109,10 @@ $('liste').addEventListener('click', async (ev) => {
 async function ouvrir(id) {
   courant = await (await fetch(`/api/textes/${id}`)).json();
   $('editeur').hidden = false; $('aucun').hidden = true;
-  $('titre').value = courant.titre; $('texte').value = courant.texte;
-  $('enregistre').textContent = ''; majStats(); afficherListe();
+  $('titre').value = courant.titre; $('texte').value = courant.texte; $('contexte').value = courant.contexte || '';
+  $('bloc-ia').open = !courant.texte.trim() || localStorage.getItem('prompteur:ia-ouvert') === '1';
+  pileIA = []; $('b-annuler-ia').hidden = true; $('proposition').hidden = true; $('etat-ia').textContent = '';
+  $('enregistre').textContent = ''; majStats(); majChapitres(); afficherListe();
 }
 function majStats() {
   const t = $('texte').value, mots = t.split(/\s+/).filter(Boolean).length, e = Session.etat();
@@ -104,12 +124,109 @@ function programmerSauvegarde() {
 }
 async function sauver() {
   if (!courant) return;
-  const r = await fetch(`/api/textes/${courant.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ titre: $('titre').value, texte: $('texte').value }) });
+  const r = await fetch(`/api/textes/${courant.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ titre: $('titre').value, texte: $('texte').value, contexte: $('contexte').value }) });
   if (r.ok) { courant = await r.json(); $('enregistre').textContent = 'Enregistré'; chargerListe(); }
   else $('enregistre').textContent = 'Échec de l’enregistrement';
 }
 $('titre').addEventListener('input', programmerSauvegarde);
-$('texte').addEventListener('input', programmerSauvegarde);
+$('texte').addEventListener('input', () => { programmerSauvegarde(); majChapitres(); });
+$('contexte').addEventListener('input', programmerSauvegarde);
+$('b-inserer-chapitre').addEventListener('click', () => {
+  const z = $('texte'), d = z.selectionStart, avant = z.value.slice(0, d);
+  const ajout = `${avant && !avant.endsWith('\n') ? '\n' : ''}[chapitre: Nom]\n`;
+  z.setRangeText(ajout, d, z.selectionEnd, 'end');
+  const debutNom = d + ajout.indexOf('Nom'); z.focus(); z.setSelectionRange(debutNom, debutNom + 3);
+  programmerSauvegarde(); majChapitres();
+});
+
+// ---------------------------------------------------------------- IA
+let pileIA = [], iaDispo = false;   // textes d'avant chaque modification de l'IA
+fetch('/api/ia').then((r) => r.json()).then((r) => {
+  iaDispo = r.disponible;
+  if (!iaDispo) { $('b-ia').disabled = true; $('etat-ia').textContent = 'IA désactivée : ajoute PROMPTEUR_GEMINI_CLE dans le .env de la stack, puis redéploie.'; }
+}).catch(() => {});
+$('bloc-ia').addEventListener('toggle', () => { try { localStorage.setItem('prompteur:ia-ouvert', $('bloc-ia').open ? '1' : '0'); } catch { /* */ } });
+const modeIA = () => document.querySelector('input[name="mode-ia"]:checked').value;
+document.querySelectorAll('input[name="mode-ia"]').forEach((r) => r.addEventListener('change', majChapitres));
+function majChapitres() {
+  const zone = $('choix-chapitres');
+  zone.hidden = modeIA() !== 'chapitres';
+  if (zone.hidden) return;
+  const coches = new Set([...zone.querySelectorAll('input:checked')].map((c) => c.value));
+  const t = $('texte').value, liste = chapitresDe(t).map((c, i) => ({ ...c, i, mots: t.slice(c.corps, c.fin).trim().split(/\s+/).filter(Boolean).length })).filter((c) => c.mots);
+  zone.innerHTML = !liste.length ? '<p class="aide">Aucun chapitre : ajoute des marqueurs [chapitre: Nom] dans le texte, ou demande tout le texte.</p>'
+    : liste.map((c) => `<label class="case"><input type="checkbox" value="${c.i}" ${coches.has(String(c.i)) ? 'checked' : ''}> ${echapper(c.nom)} <small>${c.mots} mots</small></label>`).join('');
+}
+function appliquer(nouveau) {
+  pileIA.push($('texte').value);
+  $('texte').value = nouveau; $('b-annuler-ia').hidden = false;
+  clearTimeout(minuterie); sauver(); majStats(); majChapitres();
+}
+$('b-annuler-ia').addEventListener('click', () => {
+  if (!pileIA.length) return;
+  $('texte').value = pileIA.pop(); $('b-annuler-ia').hidden = !pileIA.length;
+  clearTimeout(minuterie); sauver(); majStats(); majChapitres();
+});
+function remplacerChapitre(texte, index, avant, contenu) {
+  const c = chapitresDe(texte)[index];
+  if (!c || texte.slice(c.corps, c.fin).trim() !== avant) return null;   // le chapitre a changé depuis la demande
+  return texte.slice(0, c.corps) + (c.corps > 0 ? '\n' : '') + contenu.trim() + (c.fin < texte.length ? '\n\n' : '\n') + texte.slice(c.fin);
+}
+$('b-ia').addEventListener('click', async () => {
+  if (!courant) return;
+  const mode = modeIA(), chap = [...$('choix-chapitres').querySelectorAll('input:checked')].map((c) => Number(c.value));
+  if (mode === 'chapitres' && !chap.length) { $('etat-ia').textContent = 'Coche au moins un chapitre.'; return; }
+  if (mode === 'tout' && $('texte').value.trim() && !confirm('L’IA va proposer un texte complet. Tu pourras le relire avant de remplacer le tien. Continuer ?')) return;
+  clearTimeout(minuterie); await sauver();
+  $('b-ia').disabled = true; $('b-ia').textContent = 'L’IA écrit…'; $('etat-ia').textContent = 'Ça prend en général 10 à 40 secondes.'; $('proposition').hidden = true;
+  try {
+    const r = await fetch('/api/ia/proposer', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode, chapitres: chap, titre: $('titre').value, texte: $('texte').value, contexte: $('contexte').value, consigne: $('consigne').value }) });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { $('etat-ia').textContent = d.detail || `Erreur ${r.status}`; return; }
+    $('etat-ia').textContent = '';
+    montrerProposition(d);
+  } catch { $('etat-ia').textContent = 'Le serveur ne répond pas.'; }
+  finally { $('b-ia').disabled = !iaDispo; $('b-ia').textContent = 'Demander une proposition'; }
+});
+function montrerProposition(d) {
+  const zone = $('proposition');
+  zone.hidden = false;
+  if (d.mode === 'tout') {
+    zone.innerHTML = `<h3>Proposition</h3><div class="texte-propose">${echapper(d.texte)}</div>
+      <div class="actions"><button class="bouton principal" data-faire="remplacer">Remplacer mon texte</button>
+      <button class="bouton" data-faire="ajouter">Ajouter à la fin</button><button class="bouton discret" data-faire="ignorer">Ignorer</button></div>`;
+    zone.onclick = (e) => {
+      const f = e.target.closest('[data-faire]')?.dataset.faire; if (!f) return;
+      if (f === 'remplacer') appliquer(d.texte + '\n');
+      else if (f === 'ajouter') appliquer($('texte').value.replace(/\s*$/, '\n\n') + d.texte + '\n');
+      zone.hidden = true;
+    };
+    return;
+  }
+  const restants = new Set(d.chapitres.map((c) => c.index));
+  zone.innerHTML = `<h3>Chapitres proposés</h3>${d.chapitres.map((c) => `
+    <div class="chapitre-propose" data-i="${c.index}">
+      <div class="titre-bloc"><strong>${echapper(c.nom)}</strong><span><button class="bouton petit principal" data-faire="un">Appliquer</button> <button class="bouton petit discret" data-faire="non">Ignorer</button></span></div>
+      <details><summary class="aide">Version actuelle</summary><div class="texte-avant">${echapper(c.avant)}</div></details>
+      <div class="texte-propose">${echapper(c.contenu)}</div>
+    </div>`).join('')}
+    <div class="actions"><button class="bouton principal" data-faire="tous">Tout appliquer</button><button class="bouton discret" data-faire="rien">Tout ignorer</button></div>`;
+  const retirer = (i) => { restants.delete(i); zone.querySelector(`[data-i="${i}"]`)?.remove(); if (!restants.size) zone.hidden = true; };
+  const faire = (c) => {
+    const n = remplacerChapitre($('texte').value, c.index, c.avant, c.contenu);
+    if (n === null) { $('etat-ia').textContent = `« ${c.nom} » a changé depuis la demande : proposition non appliquée.`; return false; }
+    appliquer(n); return true;
+  };
+  zone.onclick = (e) => {
+    const b = e.target.closest('[data-faire]'); if (!b) return;
+    const f = b.dataset.faire, bloc = b.closest('[data-i]'), c = bloc && d.chapitres.find((x) => x.index === Number(bloc.dataset.i));
+    if (f === 'un' && faire(c)) retirer(c.index);
+    else if (f === 'non') retirer(c.index);
+    else if (f === 'tous') d.chapitres.filter((x) => restants.has(x.index)).forEach((x) => { if (faire(x)) retirer(x.index); });
+    else if (f === 'rien') zone.hidden = true;
+  };
+}
 $('b-nouveau').addEventListener('click', async () => {
   const t = await (await fetch('/api/textes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ titre: 'Nouveau texte', texte: '' }) })).json();
   await chargerListe(); await ouvrir(t.id); $('titre').select();
@@ -124,6 +241,14 @@ $('b-supprimer').addEventListener('click', async () => {
 // télécommande
 $('t-lecture').addEventListener('click', () => Session.envoyer({ a: 'bascule' }));
 $('t-debut').addEventListener('click', () => Session.envoyer({ a: 'debut' }));
+$('t-chapitre').addEventListener('click', () => Session.envoyer({ a: 'chapitre', pause: true }));
+const champV = $('t-vitesse');
+champV.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); champV.blur(); }
+  else if (e.key === 'Escape') { const et = Session.etat(); if (et) champV.value = Math.round(et.vitesse * 10); champV.blur(); }
+});
+champV.addEventListener('change', () => { const n = Number(champV.value); if (champV.value !== '' && Number.isFinite(n)) Session.fixerVitesse(n); });
+champV.addEventListener('focus', () => champV.select());
 $('t-plus').addEventListener('click', () => Session.changerVitesse(0.5));
 $('t-moins').addEventListener('click', () => Session.changerVitesse(-0.5));
 const tr = $('t-rembobiner');
@@ -145,7 +270,7 @@ Session.surEtat((e) => {
   if (!e) return;
   $('t-titre').textContent = e.texte ? e.titre : 'aucun texte';
   $('t-lecture').textContent = e.lecture ? 'Pause' : 'Lecture';
-  $('t-vitesse').textContent = `${Math.round(e.vitesse * 10)} mots/min`;
+  if (document.activeElement !== champV) champV.value = Math.round(e.vitesse * 10);
   afficherListe(); majStats();
 });
 Session.surEcrans((l) => {
